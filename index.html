@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>qPCR analyzer</title>
+<meta name="description" content="General qPCR analysis tool. Page 1: lay out a 96 or 384 well plate, marking each well's sample, biological replicate and target. Page 2: drop the Excel or CSV export straight from the qPCR machine, then plot 2^-ΔCt against a reference gene or 2^-ΔΔCt against a reference gene and a control group, with arithmetic means, SEM error bars, replicate dots and Welch t-tests on ΔCt.">
+<script src="xlsx.full.min.js"></script>
+<script>if(typeof XLSX==="undefined")document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"><\/script>')</script>
+<style>
+/* VOICE work: a lab notebook tool, quiet and exact
+   IDEA set up the plate once, drop the machine export, get the figure panel you would paste into a paper
+   PICTURE a plate map you paint with sample, biorep and target; then bars = biorep mean, white dots = bioreps, SEM whiskers
+   COLOUR white ground, black outlines; group colours start grey, blue, green (user's J2 figure)
+   TYPE Arial throughout, bold titles, italic gene names
+   LAYOUT two tabs; controls in one band, figure, then values and statistics tables; panels stack on a phone */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#111315);--ink:light-dark(#111111,#ececec);--mute:light-dark(#5b5f66,#a3a8b0);--line:light-dark(#d6d8dc,#33373d);--panel:light-dark(#f4f5f7,#1a1d21);--acc:light-dark(#2C7FB8,#5aa6dc);--warn:light-dark(#a4400f,#f0a060)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Arial,Helvetica,sans-serif;overflow-x:clip}
+.band{padding:18px max(4vw,16px)}
+h1{font-size:clamp(26px,4vw,36px);line-height:1.05;letter-spacing:-.02em;margin:0 0 4px}
+h2{font-size:20px;margin:18px 0 8px}
+.sub{color:var(--mute);margin:0;font-size:15px}
+.tabs{display:flex;gap:6px;margin-top:14px;border-bottom:1px solid var(--line)}
+.tabs button{font:inherit;font-size:15px;font-weight:bold;padding:10px 16px;min-height:44px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;background:transparent;color:var(--mute);cursor:pointer;margin-bottom:-1px}
+.tabs button[aria-selected=true]{background:var(--bg);color:var(--ink);border-color:var(--line)}
+.ctrl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+.grp>span{display:block;font-size:13px;font-weight:bold;margin-bottom:6px}
+.seg{display:flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg)}
+.seg button{flex:1 1 auto;min-height:40px;padding:6px 10px;font:inherit;font-size:14px;border:0;border-right:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:bold}
+button:focus-visible,input:focus-visible,select:focus-visible,.chips label:focus-within{outline:2px solid var(--acc);outline-offset:2px}
+input[type=text],input[type=number],select,textarea{font:inherit;font-size:16px;min-height:40px;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{min-height:40px;padding:6px 14px;font:inherit;font-size:14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer}
+.btn:hover{border-color:var(--ink)}
+.btn.pri{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:bold}
+.note{font-size:13px;color:var(--mute)}
+.warn{font-size:14px;color:var(--warn)}
+.formula{font-size:14px;color:var(--mute);margin:12px 0 0}.formula b{color:var(--ink)}
+.drop{border:1.5px dashed var(--line);border-radius:10px;padding:18px;font-size:15px;color:var(--mute);text-align:center}
+.drop.on{border-color:var(--acc);color:var(--ink)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:14px;width:100%}
+th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th.l,td.l{text-align:left}
+td.t{font-style:italic}
+td{font-variant-numeric:tabular-nums}
+/* plate */
+.plateWrap{overflow-x:auto;margin-top:12px;padding-bottom:4px}
+.plate{display:grid;gap:2px;user-select:none;-webkit-user-select:none;touch-action:none}
+.plate .h{font-size:11px;font-weight:bold;color:var(--mute);display:flex;align-items:center;justify-content:center;cursor:pointer;border-radius:3px}
+.plate .h:hover{background:var(--panel);color:var(--ink)}
+.w{border:1px solid var(--line);border-radius:4px;font-size:9px;line-height:1.1;padding:1px 2px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;justify-content:center;text-align:center;white-space:nowrap}
+.p96 .w{aspect-ratio:1.25;font-size:11px}.p384 .w{aspect-ratio:1.1}
+.w.sel{outline:2px solid var(--acc);outline-offset:-1px}
+.w.x{background-image:repeating-linear-gradient(45deg,transparent 0 4px,var(--line) 4px 5px)}
+.w b{font-weight:bold;overflow:hidden;text-overflow:ellipsis}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;margin-top:8px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px;border:1px solid var(--line)}
+/* lists */
+.olist{display:flex;flex-direction:column;gap:4px}
+.olist .it{display:flex;align-items:center;gap:6px;font-size:14px;border:1px solid var(--line);border-radius:8px;padding:2px 6px;background:var(--bg)}
+.olist .it span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.olist input[type=checkbox]{width:18px;height:18px;accent-color:var(--ink)}
+.olist input[type=color]{width:34px;height:30px;border:0;padding:0;background:none}
+.olist button{min-width:32px;min-height:32px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);cursor:pointer;font-size:12px}
+.fig{position:relative;height:440px;width:100%;max-width:100%;min-width:260px;min-height:220px;margin-top:14px;resize:both;overflow:hidden;border:1px dashed var(--line);border-radius:4px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;font-family:Arial,Helvetica,sans-serif}
+.axes{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}.axrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:14px}.axrow input{width:7.5em}
+.fs{display:flex;align-items:center;gap:6px}.fs input{width:4.5em}
+.smap input[type=text]{width:12em}.smap input[type=number]{width:5em}
+details>summary{cursor:pointer;font-weight:bold;font-size:15px;min-height:36px;display:flex;align-items:center}
+[hidden]{display:none!important}
+@media(max-width:600px){table{font-size:13px}th,td{padding:5px 4px}}
+</style>
+</head>
+<body>
+<header class="band" style="padding-bottom:0">
+<h1>qPCR analyzer</h1>
+<p class="sub">Lay out the plate, drop the machine export, plot 2<sup>−ΔCt</sup> or 2<sup>−ΔΔCt</sup> with SEM and statistics.</p>
+<div class="tabs" role="tablist">
+ <button role="tab" id="tabSetup" data-tab="setup">1 · Plate setup</button>
+ <button role="tab" id="tabAn" data-tab="analyze">2 · Analyze</button>
+</div>
+</header>
+
+<!-- ================= PAGE 1: PLATE SETUP ================= -->
+<main class="band" id="pgSetup">
+<div class="ctrl">
+ <div class="grp"><span>Plate</span><div class="seg" id="plate"><button data-v="96">96 well</button><button data-v="384">384 well</button></div></div>
+ <div class="grp"><span>Colour wells by</span><div class="seg" id="colorBy"><button data-v="t">Target</button><button data-v="s">Sample</button></div></div>
+ <div class="grp" style="grid-column:1/-1"><span>Mark the selected wells (drag across wells; click a row letter or column number for the whole line; Shift extends, Ctrl/⌘ adds)</span>
+  <div class="row">
+   <label>Sample <input type="text" id="inS" list="dlS" placeholder="e.g. WT" style="width:10em"></label>
+   <label>Biorep <input type="number" id="inR" min="1" step="1" placeholder="1" style="width:5em"></label>
+   <label>Target <input type="text" id="inT" list="dlT" placeholder="e.g. ACT2" style="width:10em"></label>
+   <button class="btn pri" id="apply">Apply to selected</button>
+   <button class="btn" id="clearSel">Clear selected</button>
+   <button class="btn" id="omitSel">Omit / include selected</button>
+   <button class="btn" id="undo">Undo</button>
+  </div>
+  <datalist id="dlS"></datalist><datalist id="dlT"></datalist>
+  <p class="note" style="margin:6px 0 0">Only the boxes you fill are applied, so you can paint samples first and targets second. Wells with the same sample, biorep and target are its technical replicates.</p>
+ </div>
+ <div class="grp" style="grid-column:1/-1"><span>Number bioreps in the selection</span>
+  <div class="row">
+   <label>every <input type="number" id="nbK" min="1" value="3" style="width:4.5em"> wells</label>
+   <div class="seg" id="nbDir"><button data-v="row">across rows</button><button data-v="col">down columns</button></div>
+   <label>starting at <input type="number" id="nbStart" min="1" value="1" style="width:4.5em"></label>
+   <label>up to <input type="number" id="nbMax" min="1" value="3" style="width:4.5em"> then repeat</label>
+   <button class="btn" id="nbGo">Number bioreps</button>
+  </div>
+  <p class="note" style="margin:6px 0 0">Example: triplicate wells side by side and 3 bioreps per sample → select the sample's row, every 3 wells across rows, up to 3.</p>
+ </div>
+</div>
+<div class="row" style="margin-top:12px"><button class="btn" id="exBtn1">Load example data</button><span class="note">Fills an empty plate with a made-up run (WT, mutant-1, mutant-2 × ACT2, GENE1, GENE2) so you can try both pages.</span></div>
+<p class="note" id="selInfo" style="margin:10px 0 0">No wells selected.</p>
+<div class="plateWrap"><div class="plate" id="grid"></div></div>
+<div class="legend" id="legend"></div>
+
+<h2>Check</h2>
+<div id="check" class="note"></div>
+
+<details style="margin-top:14px"><summary>Copy, paste or clear the layout</summary>
+ <div class="row" style="margin-top:8px">
+  <button class="btn" id="cpLay">Copy layout (tab-separated)</button>
+  <button class="btn" id="fromFile">Take sample and target names from the loaded export</button>
+  <button class="btn" id="clrPlate">Clear the whole plate</button>
+ </div>
+ <p class="note">Paste a table with columns Well, Sample, Biorep, Target (from Excel or an earlier copy), then apply it.</p>
+ <textarea id="pasteLay" rows="5" style="width:100%" placeholder="Well	Sample	Biorep	Target&#10;A1	WT	1	ACT2"></textarea>
+ <div class="row" style="margin-top:6px"><button class="btn" id="pasteGo">Apply pasted layout</button><span class="note" id="layMsg" aria-live="polite"></span></div>
+</details>
+<p style="margin-top:18px"><button class="btn pri" id="goAn">Next: analyze →</button></p>
+</main>
+
+<!-- ================= PAGE 2: ANALYZE ================= -->
+<main class="band" id="pgAn" hidden>
+<div class="drop" id="drop"><b style="color:var(--ink)">Drop the export from the qPCR machine here</b> (.xlsx, .xls, .csv or .txt), or <label style="text-decoration:underline;cursor:pointer">choose a file<input type="file" id="file" accept=".xlsx,.xls,.csv,.txt,text/csv" hidden></label>.<br><span class="note">QuantStudio / ViiA 7 / StepOne results sheets, Bio-Rad CFX exports and plain tables with Well, Sample, Target and Ct (or Cq) columns all work. Sample and target names in the file are used wherever the plate setup leaves a well blank.</span></div>
+<div class="row" style="margin-top:10px"><button class="btn" id="exBtn2">Load example data</button><span class="note">Made-up values: genotypes WT, mutant-1, mutant-2; genes ACT2 (reference), GENE1, GENE2; 3 bioreps × 3 technical wells.</span></div>
+<p class="note" id="fileInfo" aria-live="polite"></p>
+<p class="warn" id="fileWarn"></p>
+
+<div id="anBody" hidden>
+<details id="smapBox"><summary>Samples: group and biorep (from the sample names in the file)</summary>
+ <p class="note">Read from names such as WT_BR1, ddm1-5_Rep2, rdr126_3. Edit if a name was split wrongly. Tick Exclude for NTC or wells you do not want.</p>
+ <div class="scroll"><table class="smap" id="smap"></table></div>
+</details>
+
+<div class="ctrl" style="margin-top:12px">
+ <div class="grp"><span>Plot</span><div class="seg" id="mode"><button data-v="dct">2<sup>−ΔCt</sup> (to reference gene)</button><button data-v="ddct">2<sup>−ΔΔCt</sup> (to reference gene and control)</button></div></div>
+ <div class="grp"><span>Reference gene</span><select id="ref" style="width:100%"></select></div>
+ <div class="grp"><span>Control group (ΔΔCt and statistics)</span><select id="ctrl" style="width:100%"></select></div>
+ <div class="grp"><span>One panel per</span><div class="seg" id="panel"><button data-v="group">Group</button><button data-v="target">Target</button></div></div>
+ <div class="grp"><span>Error bars</span><div class="seg" id="err"><button data-v="sem">SEM</button><button data-v="sd">SD</button><button data-v="none">None</button></div></div>
+ <div class="grp"><span>Statistics (Welch t-test on ΔCt)</span><div class="seg" id="stats"><button data-v="ctrl">vs control</button><button data-v="pair">all pairs</button><button data-v="none">Off</button></div></div>
+ <div class="grp"><span>Undetermined wells</span><div class="seg" id="undet"><button data-v="nd">Leave out</button><button data-v="40">Count as Ct 40</button></div></div>
+ <div class="grp"><span>Y axis</span><div class="seg" id="scale"><button data-v="lin">Linear</button><button data-v="log">Log</button></div></div>
+ <div class="grp"><span>Y range across panels</span><div class="seg" id="shared"><button data-v="1">Same for all</button><button data-v="0">Each its own</button></div></div>
+ <div class="grp"><span>Font size (Arial)</span><div class="fs"><button class="btn" id="fsDn" aria-label="Smaller font">A−</button><input type="number" id="fs" min="8" max="28"><span>px</span><button class="btn" id="fsUp" aria-label="Larger font">A+</button></div></div>
+ <div class="grp"><span>Quality rules</span>
+  <label class="note" style="display:block">tube needs at least <input type="number" id="minWells" min="1" max="6" style="width:4em"> usable wells</label>
+  <label class="note" style="display:block">bar needs at least <input type="number" id="minReps" min="1" max="12" style="width:4em"> bioreps</label>
+  <label class="note" style="display:block">drop wells with Ct below <input type="number" id="minCt" min="0" max="40" step="any" style="width:4em"></label>
+  <label class="note" style="display:block">flag tubes with Ct SD above <input type="number" id="maxSd" min="0" max="5" step="0.1" style="width:4em"></label>
+ </div>
+ <div class="grp"><span>Groups (order, colour, show)</span><div class="olist" id="gList"></div></div>
+ <div class="grp"><span>Targets (order, show)</span><div class="olist" id="tList"></div></div>
+ <div class="grp" style="grid-column:1/-1"><span>Y axis limits per panel (blank = auto; on a log axis type real values, e.g. 0.001)</span><div id="axes" class="axes"></div></div>
+</div>
+<p class="formula" id="formula"></p>
+<p class="note" id="ylab" style="margin:10px 0 0;font-weight:bold;color:inherit"></p>
+<div class="fig" id="fig"><svg id="s" role="img" aria-label="Bar chart of relative expression"></svg></div>
+<div class="row" style="margin-top:10px">
+ <button class="btn" id="cpSvg">Copy figure as SVG</button>
+ <button class="btn" id="fitSz">Reset figure size</button>
+ <button class="btn" id="cpTab">Copy values (tab-separated)</button>
+ <button class="btn" id="cpStat">Copy statistics</button>
+ <span class="note" id="msg" aria-live="polite"></span>
+</div>
+<p class="note">Drag the figure's bottom-right corner to resize it, like an R graphics window. Bar = arithmetic mean of the bioreps; circles = each biorep; whiskers = SEM (or SD) of the bioreps; stars = adjusted p vs the control group (* &lt;0.05, ** &lt;0.01, *** &lt;0.001, ns).</p>
+
+<h2>Values</h2>
+<div class="scroll"><table id="tab"></table></div>
+<p class="warn" id="qc"></p>
+<p class="note" id="excl"></p>
+<h2>Statistics</h2>
+<div class="scroll"><table id="stab"></table></div>
+<p class="note" id="snote"></p>
+</div>
+</main>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const PAL=['#BDBDBD','#2C7FB8','#1B9E77','#D95F02','#7570B3','#E7298A','#66A61E','#E6AB02','#A6761D','#666666','#A6CEE3','#FB9A99'];
+const ROWS='ABCDEFGHIJKLMNOP';
+const KEY='qpcrAnalyzer.v1';
+const DEF={tab:'setup',plate:'384',colorBy:'t',nbDir:'row',layout:{},
+  mode:'dct',ref:null,ctrl:null,panel:'group',err:'sem',stats:'ctrl',undet:'nd',scale:'lin',shared:'1',font:13,
+  minWells:2,minReps:2,minCt:10,maxSd:0.5,axes:{},gOrder:[],gOff:[],tOrder:[],tOff:[],colors:{},smap:{},file:null};
+const st=Object.assign(structuredClone(DEF),(()=>{try{return JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){return{}}})());
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(st))}catch(e){}};
+
+/* ---------------- tabs ---------------- */
+function showTab(t){st.tab=t;$('tabSetup').setAttribute('aria-selected',t==='setup');$('tabAn').setAttribute('aria-selected',t==='analyze');
+  $('pgSetup').hidden=t!=='setup';$('pgAn').hidden=t!=='analyze';save();if(t==='analyze')analyze();else renderPlate()}
+document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(b)showTab(b.dataset.tab)});
+$('goAn').addEventListener('click',()=>{showTab('analyze');scrollTo(0,0)});
+
+function segs(ids,after){for(const id of ids){
+  $(id).addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;st[id]=b.dataset.v;syncSegs(ids);save();after(id)})}}
+function syncSegs(ids){for(const id of ids)for(const b of $(id).children)b.setAttribute('aria-pressed',b.dataset.v===String(st[id]))}
+
+/* ================= PLATE SETUP ================= */
+const dims=()=>st.plate==='96'?{r:8,c:12}:{r:16,c:24};
+const allPos=()=>{const d=dims(),o=[];for(let i=0;i<d.r;i++)for(let j=1;j<=d.c;j++)o.push(ROWS[i]+j);return o};
+const rc=p=>({r:ROWS.indexOf(p[0]),c:+p.slice(1)});
+let sel=new Set(),anchor=null,dragging=false,base=null;const undo=[];
+function snap(){undo.push(JSON.stringify(st.layout));if(undo.length>50)undo.shift()}
+function rect(a,b){const A=rc(a),B=rc(b),o=[];for(let r=Math.min(A.r,B.r);r<=Math.max(A.r,B.r);r++)for(let c=Math.min(A.c,B.c);c<=Math.max(A.c,B.c);c++)o.push(ROWS[r]+c);return o}
+const hue=(name,list)=>{const i=list.indexOf(name);return i<0?null:(i*137.508)%360};
+function names(k){const set=[];for(const p of allPos()){const L=st.layout[p];if(L&&L[k]&&!set.includes(L[k]))set.push(L[k])}return set}
+function renderPlate(){
+  const d=dims(),g=$('grid');g.className='plate p'+st.plate;
+  g.style.gridTemplateColumns=`26px repeat(${d.c},minmax(${st.plate==='96'?54:32}px,1fr))`;
+  const cb=st.colorBy,list=names(cb);
+  let h='<div class="h" data-all="1" title="Select all">⊞</div>';
+  for(let j=1;j<=d.c;j++)h+=`<div class="h" data-col="${j}">${j}</div>`;
+  for(let i=0;i<d.r;i++){h+=`<div class="h" data-row="${i}">${ROWS[i]}</div>`;
+    for(let j=1;j<=d.c;j++){const p=ROWS[i]+j,L=st.layout[p]||{},hu=hue(L[cb],list);
+      const bg=hu==null?'':`background-color:hsla(${hu},65%,55%,.38)`;
+      const tip=`${p}${L.s?' · '+L.s:''}${L.r?' · biorep '+L.r:''}${L.t?' · '+L.t:''}${L.x?' · omitted':''}`;
+      h+=`<div class="w${sel.has(p)?' sel':''}${L.x?' x':''}" data-p="${p}" style="${bg}" title="${esc(tip)}"><b>${esc(L.s||'')}</b><span>${L.r?'r'+esc(L.r):''}${L.t?' '+esc(L.t):''}</span></div>`}}
+  g.innerHTML=h;
+  $('legend').innerHTML=list.map(n=>`<span><i style="background:hsla(${hue(n,list)},65%,55%,.6)"></i>${esc(n)}</span>`).join('');
+  $('dlS').innerHTML=names('s').map(n=>`<option value="${esc(n)}">`).join('');
+  $('dlT').innerHTML=names('t').map(n=>`<option value="${esc(n)}">`).join('');
+  selInfo();check();
+}
+function paintSel(){for(const el of $('grid').querySelectorAll('.w'))el.classList.toggle('sel',sel.has(el.dataset.p));selInfo()}
+function selInfo(){const n=sel.size;if(!n){$('selInfo').textContent='No wells selected.';return}
+  const ps=[...sel].sort((a,b)=>rc(a).r-rc(b).r||rc(a).c-rc(b).c);$('selInfo').textContent=`${n} well${n>1?'s':''} selected (${ps[0]}${n>1?' … '+ps[ps.length-1]:''}).`}
+const grid=$('grid');
+grid.addEventListener('pointerdown',e=>{
+  const w=e.target.closest('.w'),h=e.target.closest('.h');if(!w&&!h)return;e.preventDefault();
+  const add=e.metaKey||e.ctrlKey;
+  if(h){const d=dims();let ps=[];
+    if(h.dataset.all)ps=allPos();else if(h.dataset.row!=null)for(let j=1;j<=d.c;j++)ps.push(ROWS[+h.dataset.row]+j);else for(let i=0;i<d.r;i++)ps.push(ROWS[i]+h.dataset.col);
+    if(!(add||e.shiftKey))sel=new Set();ps.forEach(p=>sel.add(p));paintSel();return}
+  const p=w.dataset.p;
+  if(e.shiftKey&&anchor){sel=new Set([...(add?sel:[]),...rect(anchor,p)]);paintSel();return}
+  base=add?new Set(sel):new Set();anchor=p;dragging=true;
+  if(add&&sel.has(p)&&base.has(p)){base.delete(p);sel=new Set(base);dragging=false}else sel=new Set([...base,p]);paintSel()});
+grid.addEventListener('pointermove',e=>{if(!dragging)return;const el=document.elementFromPoint(e.clientX,e.clientY),w=el&&el.closest&&el.closest('.w');if(!w)return;
+  sel=new Set([...base,...rect(anchor,w.dataset.p)]);paintSel()});
+addEventListener('pointerup',()=>{dragging=false});
+
+$('apply').addEventListener('click',()=>{if(!sel.size)return;const S=$('inS').value.trim(),R=$('inR').value.trim(),T=$('inT').value.trim();
+  if(!S&&!R&&!T)return;snap();for(const p of sel){const L=st.layout[p]=st.layout[p]||{};if(S)L.s=S;if(R)L.r=Math.max(1,parseInt(R)||1);if(T)L.t=T}save();renderPlate()});
+$('clearSel').addEventListener('click',()=>{if(!sel.size)return;snap();for(const p of sel)delete st.layout[p];save();renderPlate()});
+$('omitSel').addEventListener('click',()=>{if(!sel.size)return;snap();const allOm=[...sel].every(p=>st.layout[p]&&st.layout[p].x);
+  for(const p of sel){const L=st.layout[p]=st.layout[p]||{};if(allOm)delete L.x;else L.x=true}save();renderPlate()});
+$('undo').addEventListener('click',()=>{if(!undo.length)return;st.layout=JSON.parse(undo.pop());save();renderPlate()});
+$('nbGo').addEventListener('click',()=>{if(!sel.size)return;const k=Math.max(1,+$('nbK').value||1),s0=Math.max(1,+$('nbStart').value||1),mx=Math.max(s0,+$('nbMax').value||s0);
+  const ps=[...sel].sort(st.nbDir==='row'?(a,b)=>rc(a).r-rc(b).r||rc(a).c-rc(b).c:(a,b)=>rc(a).c-rc(b).c||rc(a).r-rc(b).r);
+  snap();ps.forEach((p,i)=>{const L=st.layout[p]=st.layout[p]||{};L.r=s0+(Math.floor(i/k)%(mx-s0+1))});save();renderPlate()});
+segs(['plate','colorBy','nbDir'],id=>{if(id!=='nbDir'){sel=new Set();renderPlate()}});
+
+function check(){
+  const combos={};let n=0,omit=0;
+  for(const p of allPos()){const L=st.layout[p];if(!L)continue;if(L.x){omit++;continue}if(!L.s&&!L.t)continue;n++;
+    const k=`${L.s||'?'}|${L.t||'?'}`;(combos[k]=combos[k]||{})[L.r||1]=((combos[k]||{})[L.r||1]||0)+1}
+  if(!n){$('check').innerHTML='Nothing marked yet. You can also skip this page if your export already has sample and target names.';return}
+  const S=names('s'),T=names('t');const issues=[];
+  const rows=Object.entries(combos).map(([k,reps])=>{const [s,t]=k.split('|'),rs=Object.keys(reps).sort((a,b)=>a-b);
+    const w=rs.map(r=>reps[r]);if(s==='?'||t==='?')issues.push(`${s==='?'?'no sample':'no target'} on some ${s==='?'?t:s} wells`);
+    if(w.some(x=>x<2))issues.push(`${s} / ${t}: a biorep with only 1 well`);
+    return`<tr><td class="l">${esc(s)}</td><td class="l t">${esc(t)}</td><td>${rs.length}</td><td class="l">${rs.map(r=>`r${esc(r)}: ${reps[r]}`).join(', ')}</td></tr>`});
+  $('check').innerHTML=`<p style="margin:0 0 6px">${n} wells marked (${omit} omitted): ${S.length} samples × ${T.length} targets.</p>`+
+    (issues.length?`<p class="warn" style="margin:0 0 6px">${[...new Set(issues)].map(esc).join('; ')}.</p>`:'')+
+    `<div class="scroll"><table><thead><tr><th class="l">Sample</th><th class="l">Target</th><th>Bioreps</th><th class="l">Wells per biorep</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+$('cpLay').addEventListener('click',()=>{const L=['Well\tSample\tBiorep\tTarget\tOmit'];for(const p of allPos()){const x=st.layout[p];if(x)L.push([p,x.s||'',x.r||'',x.t||'',x.x?'yes':''].join('\t'))}
+  copy(L.join('\n'),'Layout copied.',$('layMsg'))});
+$('pasteGo').addEventListener('click',()=>{const rows=splitTable($('pasteLay').value);if(!rows.length)return;
+  const h=rows[0].map(norm),iW=h.findIndex(x=>x==='well'||x==='well position'),iS=h.findIndex(x=>x.startsWith('sample')),iR=h.findIndex(x=>/^(bio ?rep|biorep|rep|replicate|br)/.test(x)),iT=h.findIndex(x=>x.startsWith('target')||x==='gene'),iX=h.findIndex(x=>x==='omit');
+  if(iW<0){$('layMsg').textContent='Need a Well column in the first row.';return}
+  snap();let n=0;for(const r of rows.slice(1)){const p=normPos(r[iW]);if(!p)continue;const L={};if(iS>=0&&r[iS])L.s=String(r[iS]).trim();if(iR>=0&&r[iR])L.r=parseInt(r[iR])||1;if(iT>=0&&r[iT])L.t=String(r[iT]).trim();if(iX>=0&&/^(y|yes|true|1)$/i.test(String(r[iX]).trim()))L.x=true;
+    if(Object.keys(L).length){st.layout[p]=L;n++}}
+  if(n&&rows.slice(1).some(r=>{const p=normPos(r[iW]);return p&&rc(p).r>7||p&&rc(p).c>12}))st.plate='384';
+  save();syncSegs(['plate']);renderPlate();$('layMsg').textContent=`${n} wells set.`});
+let clrArm=0;$('clrPlate').addEventListener('click',()=>{const b=$('clrPlate');if(Date.now()-clrArm>4000){clrArm=Date.now();b.textContent='Click again to clear every well';return}
+  snap();st.layout={};sel=new Set();b.textContent='Clear the whole plate';save();renderPlate()});
+$('fromFile').addEventListener('click',()=>{if(!D||!D.hasPos){$('layMsg').textContent='Load an export with well positions on page 2 first.';return}
+  snap();let n=0;for(const w of D.wells){const m=sm(w.sample);if(!w.sample&&!w.target)continue;const L=st.layout[w.pos]=st.layout[w.pos]||{};
+    if(m&&!m.ex){L.s=m.g;L.r=m.r}if(w.target)L.t=w.target;n++}
+  st.plate=D.plate;save();syncSegs(['plate']);renderPlate();$('layMsg').textContent=`${n} wells taken from ${st.file&&st.file.name||'the export'}.`});
+
+/* ================= FILE PARSING ================= */
+const norm=s=>String(s??'').trim().toLowerCase().replace(/\s+/g,' ');
+function normPos(v){const m=String(v??'').trim().match(/^([A-Pa-p])\s*0*(\d{1,2})$/);return m&&+m[2]>=1&&+m[2]<=24?m[1].toUpperCase()+(+m[2]):null}
+function splitTable(text){const lines=text.replace(/\r/g,'').split('\n').filter(l=>l.trim()!=='');if(!lines.length)return[];
+  const d=[...'\t;,'].map(c=>[c,(lines[0].match(new RegExp(c==='\t'?'\t':c,'g'))||[]).length]).sort((a,b)=>b[1]-a[1])[0][0];
+  return lines.map(l=>{const o=[];let cur='',q=false;for(let i=0;i<l.length;i++){const ch=l[i];
+    if(q){if(ch==='"'){if(l[i+1]==='"'){cur+='"';i++}else q=false}else cur+=ch}else if(ch==='"')q=true;else if(ch===d){o.push(cur);cur=''}else cur+=ch}o.push(cur);return o.map(x=>x.trim())})}
+const CTN=['ct','cт','cq','c t','crt','cp'];
+function findHeader(rows){
+  for(let i=0;i<Math.min(rows.length,200);i++){const h=(rows[i]||[]).map(norm);
+    const hasCt=h.some(x=>CTN.includes(x))||h.some(x=>/^(ct|cq)\b/.test(x)&&!/mean|sd|std|conf|thresh|dev/.test(x));
+    const hasId=h.some(x=>x==='well'||x==='well position'||x.startsWith('sample')||x.startsWith('target'));
+    if(hasCt&&hasId)return i}return -1}
+function parseRows(rows){
+  const hi=findHeader(rows);if(hi<0)throw new Error('Could not find a header row with a Ct (or Cq) column and a Well, Sample or Target column.');
+  const h=rows[hi].map(norm),col=(...ns)=>{for(const n of ns){const i=h.indexOf(n);if(i>=0)return i}return -1};
+  let iCt=h.findIndex(x=>CTN.includes(x));if(iCt<0)iCt=h.findIndex(x=>/^(ct|cq)\b/.test(x)&&!/mean|sd|std|conf|thresh|dev/.test(x));
+  const iPos=col('well position'),iWell=col('well'),iS=col('sample name','sample'),iT=col('target name','target','detector name','detector','gene','assay'),
+        iOm=col('omit'),iTask=col('task','content');
+  const body=rows.slice(hi+1);const wells=[];let maxR=0,maxC=0,numericWells=[];
+  for(const r of body){if(!r||r.every(x=>String(x??'').trim()===''))continue;
+    let pos=iPos>=0?normPos(r[iPos]):null;if(!pos&&iWell>=0)pos=normPos(r[iWell]);
+    const wn=iWell>=0&&/^\d+$/.test(String(r[iWell]).trim())?+r[iWell]:null;
+    const sample=iS>=0?String(r[iS]??'').trim():'',target=iT>=0?String(r[iT]??'').trim():'';
+    if(!pos&&wn==null&&!sample&&!target)continue;
+    const raw=r[iCt];let ct=typeof raw==='number'?raw:parseFloat(String(raw??'').replace(',','.'));if(!isFinite(ct)||ct<=0)ct=null;
+    const omit=iOm>=0&&/^(true|yes|1|y)$/i.test(String(r[iOm]).trim());
+    const task=iTask>=0?norm(r[iTask]):'';
+    const w={pos,wn,sample,target,ct,omit,ntc:/^(ntc|nte|neg.*|no template.*)$/.test(task),raw:String(raw??'')};
+    if(pos){const q=rc(pos);maxR=Math.max(maxR,q.r);maxC=Math.max(maxC,q.c)}else if(wn!=null)numericWells.push(w);
+    wells.push(w)}
+  let plate=(maxR>7||maxC>12)?'384':'96';
+  if(numericWells.length){const mx=Math.max(...numericWells.map(w=>w.wn));if(mx>96)plate='384';const cols=plate==='384'?24:12;
+    for(const w of numericWells)w.pos=ROWS[Math.floor((w.wn-1)/cols)]+((w.wn-1)%cols+1)}
+  const hasPos=wells.some(w=>w.pos);
+  if(!wells.length)throw new Error('The header was found but no well rows follow it.');
+  return{wells,plate,hasPos,hasNames:wells.some(w=>w.sample||w.target),header:rows[hi].filter(x=>x!=='').join(', ')};
+}
+function parseName(n){
+  if(/^(ntc|nte|no[ _-]?template.*|water|h2o|blank|empty|neg)$/i.test(n.trim()))return{g:n,r:1,ex:true};
+  let m=n.match(/^(.*?)(?:^|[_\-\s.])(?:rep|br|bio ?rep|biorep|b|r)\s*0*(\d+)(?=$|[_\-\s.])(.*)$/i);
+  if(m){const g=(m[1]+(m[3]||'')).replace(/^[_\-\s.]+|[_\-\s.]+$/g,'').replace(/[_\-\s.]{2,}/g,'_');return{g:g||n,r:+m[2],ex:false}}
+  m=n.match(/^(.*\S)[_\s]0*(\d+)$/);if(m)return{g:m[1],r:+m[2],ex:false};
+  return{g:n,r:1,ex:false}}
+const sm=name=>name?(st.smap[name]||(st.smap[name]=parseName(name))):null;
+
+let D=null;
+async function readFile(f){
+  $('fileWarn').textContent='';
+  try{let rows;
+    if(/\.(xlsx|xls|xlsm)$/i.test(f.name)){
+      if(typeof XLSX==='undefined')throw new Error('The Excel reader did not load. Keep xlsx.full.min.js in the same folder as this page (or go online), or save the sheet as CSV and drop that instead.');
+      const wb=XLSX.read(await f.arrayBuffer(),{type:'array'});
+      const names=[...wb.SheetNames].sort((a,b)=>(/result/i.test(b)?1:0)-(/result/i.test(a)?1:0));
+      let err;for(const n of names){const r=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:''});if(findHeader(r)>=0){rows=r;break}}
+      if(!rows)throw new Error('No sheet in this workbook has a Ct (or Cq) column.');
+    }else rows=splitTable(await f.text());
+    const P=parseRows(rows);
+    st.file={name:f.name,wells:P.wells,plate:P.plate,hasPos:P.hasPos,header:P.header};save();
+    loadData();
+  }catch(e){$('fileWarn').textContent=e.message}}
+$('file').addEventListener('change',e=>{if(e.target.files[0])readFile(e.target.files[0]);e.target.value=''});
+const dz=$('drop');dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('on')});dz.addEventListener('dragleave',()=>dz.classList.remove('on'));
+dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('on');if(e.dataTransfer.files[0])readFile(e.dataTransfer.files[0])});
+
+/* ---------------- example data (made-up values) ---------------- */
+function exampleRows(){
+  let seed=20261213;const rnd=()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+  const nz=sd=>(rnd()+rnd()+rnd()-1.5)*sd*1.4;
+  const G=['WT','mutant-1','mutant-2'],T=['ACT2','GENE1','GENE2'];
+  const base={ACT2:{WT:20,'mutant-1':20.1,'mutant-2':19.9},GENE1:{WT:26,'mutant-1':24,'mutant-2':26.1},GENE2:{WT:24,'mutant-1':24.2,'mutant-2':27.6}};
+  const rows=[['Block Type','384-Well Block'],['Experiment Name','Example run (made-up values)'],['Instrument Type','QuantStudio-style export'],[],
+    ['Well','Well Position','Omit','Sample Name','Target Name','Task','Reporter','Quencher','CT']];
+  // place: one row per target and genotype; columns = biorep 1-3 × 3 technical wells
+  const out=rows;let ri=0;
+  for(const t of T)for(const g of G){const R=ROWS[ri++];
+    for(let r=1;r<=3;r++){const bio=t==='ACT2'?nz(.25):nz(.35);
+      for(let k=0;k<3;k++){const c=(r-1)*3+k+1,ct=+(base[t][g]+bio+nz(.08)).toFixed(3);
+        out.push([(ROWS.indexOf(R))*24+c,R+c,'false',`${g}_BR${r}`,t,'UNKNOWN','SYBR','None',ct])}}}
+  for(const t of T){const R=ROWS[ri++];for(let k=0;k<3;k++)out.push([(ROWS.indexOf(R))*24+k+1,R+(k+1),'false','NTC',t,'NTC','SYBR','None',k===2&&t==='GENE2'?34.8:'Undetermined'])}
+  return out}
+function loadExample(){
+  const P=parseRows(exampleRows());
+  st.file={name:'Example data (made-up values)',wells:P.wells,plate:P.plate,hasPos:P.hasPos,header:P.header};
+  if(!Object.keys(st.layout).length){for(const w of P.wells){const m=parseName(w.sample);if(m.ex)continue;st.layout[w.pos]={s:m.g,r:m.r,t:w.target}}st.plate=P.plate}
+  st.ref='ACT2';st.ctrl='WT';save();D={wells:P.wells,plate:P.plate,hasPos:P.hasPos};for(const w of D.wells)if(w.sample)sm(w.sample);
+  syncSegs(['plate']);
+}
+$('exBtn1').addEventListener('click',()=>{loadExample();sel=new Set();renderPlate();$('selInfo').textContent='Example plate loaded. Go to page 2 to see the analysis.'});
+$('exBtn2').addEventListener('click',()=>{loadExample();analyze()});
+
+function loadData(){
+  if(!st.file){$('anBody').hidden=true;return}
+  D={wells:st.file.wells,plate:st.file.plate,hasPos:st.file.hasPos};
+  for(const w of D.wells)if(w.sample)sm(w.sample);
+  analyze();
+}
+
+/* ================= ANNOTATE + COMPUTE ================= */
+// each well -> group, biorep, target, from the plate setup where a well is marked there, otherwise from the export
+function annotate(){
+  const out=[],src={layout:0,file:0},excl={omit:0,ntc:0,none:0};
+  for(const w of D.wells){
+    const L=w.pos&&st.layout[w.pos];let g=null,r=null,t=null,fromL=false;
+    if(L&&L.x){excl.omit++;continue}
+    if(L&&L.s){g=L.s;r=L.r||1;fromL=true}
+    else if(w.sample){const m=sm(w.sample);if(m.ex){excl.ntc++;continue}g=m.g;r=m.r}
+    t=(L&&L.t)||w.target||null;if(L&&L.t)fromL=true;
+    if(w.omit){excl.omit++;continue}if(w.ntc&&!(L&&L.s)){excl.ntc++;continue}
+    if(!g||!t){excl.none++;continue}
+    src[fromL?'layout':'file']++;out.push({pos:w.pos,g,r:String(r),t,ct:w.ct})}
+  return{rows:out,src,excl};
+}
+const mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
+const sdv=a=>{if(a.length<2)return null;const m=mean(a),v=a.reduce((x,y)=>x+(y-m)**2,0)/(a.length-1);return v<1e-20*Math.max(1,m*m)?0:Math.sqrt(v)};
+let A=null,R=[],STATS=[];
+function analyze(){
+  if(!st.file){$('anBody').hidden=true;$('fileInfo').textContent=Object.keys(st.layout).length?'Plate setup is saved. Now drop the export from the machine.':'';return}
+  $('anBody').hidden=false;
+  const an=annotate();
+  // tubes
+  const T={},dropped=[];let filled=0;
+  for(const x of an.rows){const k=x.g+'|'+x.r+'|'+x.t;(T[k]=T[k]||{g:x.g,r:x.r,t:x.t,raw:[]}).raw.push(x.ct)}
+  for(const k in T){const tb=T[k];let w=tb.raw.filter(c=>{if(c!=null&&c<st.minCt){dropped.push(`${tb.g} r${tb.r} ${tb.t} (Ct ${c})`);return false}return true});
+    if(st.undet==='40'){filled+=w.filter(c=>c==null).length;w=w.map(c=>c==null?40:c)}
+    tb.w=w.filter(c=>c!=null);tb.n=tb.raw.length;tb.mean=tb.w.length>=st.minWells?mean(tb.w):null;tb.sd=tb.w.length>=2?sdv(tb.w):null}
+  const groups=[],targets=[],reps=[];
+  for(const x of an.rows){if(!groups.includes(x.g))groups.push(x.g);if(!targets.includes(x.t))targets.push(x.t);if(!reps.includes(x.r))reps.push(x.r)}
+  reps.sort((a,b)=>(+a)-(+b)||a.localeCompare(b));
+  // keep saved orders, append new
+  st.gOrder=[...st.gOrder.filter(g=>groups.includes(g)),...groups.filter(g=>!st.gOrder.includes(g))];
+  st.tOrder=[...st.tOrder.filter(t=>targets.includes(t)),...targets.filter(t=>!st.tOrder.includes(t))];
+  if(!targets.includes(st.ref))st.ref=targets.find(t=>/^(act|actin|ubq|ubc|gapdh|ef1|eef1|pp2a|tub|18s|at2g08200|at3g18780|at5g25760)/i.test(t))||targets[0];
+  if(!groups.includes(st.ctrl))st.ctrl=groups.find(g=>/^(wt|col|wild|control|mock)/i.test(g))||groups[0];
+  // control group grey, the rest blue, green, ... in plot order
+  if(!st.colors[st.ctrl]&&!Object.values(st.colors).includes(PAL[0]))st.colors[st.ctrl]=PAL[0];
+  for(const g of st.gOrder)if(!st.colors[g]){const used=Object.values(st.colors);st.colors[g]=PAL.slice(1).find(c=>!used.includes(c))||PAL[1+Object.keys(st.colors).length%(PAL.length-1)]}
+  A={T,groups:st.gOrder,targets:st.tOrder,reps,an,dropped,filled};
+  $('fileInfo').innerHTML=`<b style="color:var(--ink)">${esc(st.file.name)}</b>: ${D.wells.length} wells read (${D.plate}-well plate${D.hasPos?'':', no well positions'}). Annotation used: ${an.src.layout} wells from the plate setup, ${an.src.file} from the file. Left out: ${an.excl.ntc} NTC/excluded samples, ${an.excl.omit} omitted, ${an.excl.none} with no sample or target.`;
+  $('fileWarn').textContent=(!D.hasPos&&Object.keys(st.layout).length?'This export has no well positions, so the plate setup cannot be matched to it; names in the file are used. ':'')+(!an.rows.length?'No usable wells: give the wells a sample and target on page 1, or use an export that has Sample and Target names.':'');
+  renderSmap();renderLists();
+  compute();
+}
+function compute(){
+  if(!A)return;
+  const {T,reps}=A,sel=g=>!st.gOff.includes(g),selT=t=>!st.tOff.includes(t);
+  const G=A.groups.filter(sel),TG=A.targets.filter(selT),ref=st.ref,ctrl=st.ctrl;
+  const tube=(g,r,t)=>T[g+'|'+r+'|'+t];
+  // biorep ΔCt = mean Ct target − mean Ct reference (same biorep); used for the calibrator and the t-tests
+  const dct=(g,r,t)=>{const a=tube(g,r,t),b=tube(g,r,ref);return a&&b&&a.mean!=null&&b.mean!=null?a.mean-b.mean:null};
+  const cal={};for(const t of A.targets){const v=reps.map(r=>dct(ctrl,r,t)).filter(x=>x!=null);cal[t]=v.length?mean(v):null}
+  R=[];
+  for(const g of G)for(const t of TG){
+    const rows=[];
+    for(const r of reps){const a=tube(g,r,t),b=tube(g,r,ref);if(!a&&!b)continue;if(!a)continue;
+      let v=null,d=dct(g,r,t);
+      if(d!=null){const den=b.mean,c=st.mode==='ddct'?cal[t]:0;
+        if(c!=null) v=mean(a.w.map(w=>2**-(w-den-c)))}   // the Excel method: 2^-ΔCt per well, wells averaged
+      rows.push({rep:r,v,d})}
+    const ok=rows.filter(x=>x.v!=null);
+    const m=ok.length>=st.minReps?mean(ok.map(x=>x.v)):null;
+    const sd=m!=null?sdv(ok.map(x=>x.v)):null;
+    R.push({g,t,reps:rows,mean:m,sd,sem:sd!=null?sd/Math.sqrt(ok.length):null,n:ok.length,nAll:rows.length})}
+  STATS=runStats(G,TG,dct,reps);
+  syncAll();formula();axisRows();draw();table();statTable();save();
+}
+/* ---------- statistics: Welch t on biorep ΔCt, Holm within each target ---------- */
+function lgam(x){const c=[76.18009172947146,-86.50532032941677,24.01409824083091,-1.231739572450155,.1208650973866179e-2,-.5395239384953e-5];
+  let y=x,t=x+5.5;t-=(x+.5)*Math.log(t);let s=1.000000000190015;for(const k of c)s+=k/++y;return -t+Math.log(2.5066282746310005*s/x)}
+function betacf(x,a,b){let qab=a+b,qap=a+1,qam=a-1,c=1,d=1-qab*x/qap;if(Math.abs(d)<1e-30)d=1e-30;d=1/d;let h=d;
+  for(let m=1;m<=200;m++){const m2=2*m;let aa=m*(b-m)*x/((qam+m2)*(a+m2));d=1+aa*d;if(Math.abs(d)<1e-30)d=1e-30;c=1+aa/c;if(Math.abs(c)<1e-30)c=1e-30;d=1/d;h*=d*c;
+    aa=-(a+m)*(qab+m)*x/((a+m2)*(qap+m2));d=1+aa*d;if(Math.abs(d)<1e-30)d=1e-30;c=1+aa/c;if(Math.abs(c)<1e-30)c=1e-30;d=1/d;const del=d*c;h*=del;if(Math.abs(del-1)<3e-12)break}return h}
+function ibeta(x,a,b){if(x<=0)return 0;if(x>=1)return 1;const bt=Math.exp(lgam(a+b)-lgam(a)-lgam(b)+a*Math.log(x)+b*Math.log(1-x));
+  return x<(a+1)/(a+b+2)?bt*betacf(x,a,b)/a:1-bt*betacf(1-x,b,a)/b}
+function welch(x,y){const n1=x.length,n2=y.length;if(n1<2||n2<2)return null;const m1=mean(x),m2=mean(y),v1=sdv(x)**2,v2=sdv(y)**2,se2=v1/n1+v2/n2;
+  if(!(se2>1e-12))return null;   /* no spread: a t-test is meaningless */const t=(m1-m2)/Math.sqrt(se2),df=se2**2/((v1/n1)**2/(n1-1)+(v2/n2)**2/(n2-1));return{tv:t,df,p:ibeta(df/(df+t*t),df/2,.5),diff:m1-m2}}
+function holm(ps){const idx=ps.map((p,i)=>[p,i]).sort((a,b)=>a[0]-b[0]),m=ps.length,out=Array(m);let run=0;
+  idx.forEach(([p,i],k)=>{run=Math.max(run,Math.min(1,(m-k)*p));out[i]=run});return out}
+const star=p=>p==null?'':p<.001?'***':p<.01?'**':p<.05?'*':'ns';
+function runStats(G,TG,dct,reps){
+  if(st.stats==='none')return[];const out=[];
+  for(const t of TG){if(t===st.ref)continue;
+    const vals=g=>reps.map(r=>dct(g,r,t)).filter(x=>x!=null);
+    const pairs=st.stats==='ctrl'?G.filter(g=>g!==st.ctrl&&G.includes(st.ctrl)).map(g=>[g,st.ctrl]):G.flatMap((a,i)=>G.slice(i+1).map(b=>[a,b]));
+    const res=pairs.map(([a,b])=>{const x=vals(a),y=vals(b),w=welch(x,y);return{t,a,b,na:x.length,nb:y.length,...(w||{}),ok:!!w}});
+    const adj=holm(res.filter(r=>r.ok).map(r=>r.p));let j=0;res.forEach(r=>{if(r.ok)r.padj=adj[j++]});out.push(...res)}
+  return out}
+
+/* ---------------- side lists ---------------- */
+function renderSmap(){
+  const names=[...new Set(D.wells.map(w=>w.sample).filter(Boolean))];
+  $('smapBox').hidden=!names.length;
+  if(!names.length)return;
+  $('smap').innerHTML=`<thead><tr><th class="l">Sample name in file</th><th class="l">Group</th><th class="l">Biorep</th><th class="l">Exclude</th></tr></thead><tbody>`+
+   names.map(n=>{const m=sm(n);return`<tr><td class="l">${esc(n)}</td><td class="l"><input type="text" data-n="${esc(n)}" data-k="g" value="${esc(m.g)}"></td><td class="l"><input type="number" min="1" data-n="${esc(n)}" data-k="r" value="${esc(m.r)}"></td><td class="l"><input type="checkbox" data-n="${esc(n)}" data-k="ex"${m.ex?' checked':''} style="width:18px;height:18px"></td></tr>`}).join('')+'</tbody>';
+}
+$('smap').addEventListener('change',e=>{const i=e.target,n=i.dataset.n;if(n==null)return;const m=sm(n);
+  if(i.dataset.k==='g')m.g=i.value.trim()||n;else if(i.dataset.k==='r')m.r=Math.max(1,parseInt(i.value)||1);else m.ex=i.checked;save();analyze()});
+function renderLists(){
+  $('gList').innerHTML=A.groups.map((g,i)=>`<div class="it"><input type="checkbox" data-l="g" data-v="${esc(g)}"${st.gOff.includes(g)?'':' checked'} aria-label="Show ${esc(g)}"><input type="color" data-c="${esc(g)}" value="${esc(st.colors[g])}" aria-label="Colour for ${esc(g)}"><span title="${esc(g)}">${esc(g)}</span><button data-l="g" data-i="${i}" data-d="-1" aria-label="Move up">▲</button><button data-l="g" data-i="${i}" data-d="1" aria-label="Move down">▼</button></div>`).join('');
+  $('tList').innerHTML=A.targets.map((t,i)=>`<div class="it"><input type="checkbox" data-l="t" data-v="${esc(t)}"${st.tOff.includes(t)?'':' checked'} aria-label="Show ${esc(t)}"><span style="font-style:italic" title="${esc(t)}">${esc(t)}${t===st.ref?' (ref)':''}</span><button data-l="t" data-i="${i}" data-d="-1" aria-label="Move up">▲</button><button data-l="t" data-i="${i}" data-d="1" aria-label="Move down">▼</button></div>`).join('');
+  $('ref').innerHTML=A.targets.map(t=>`<option${t===st.ref?' selected':''}>${esc(t)}</option>`).join('');
+  $('ctrl').innerHTML=A.groups.map(g=>`<option${g===st.ctrl?' selected':''}>${esc(g)}</option>`).join('');
+}
+for(const id of ['gList','tList']){
+  $(id).addEventListener('change',e=>{const i=e.target;
+    if(i.dataset.c!=null){st.colors[i.dataset.c]=i.value;save();draw();return}
+    if(!i.dataset.l)return;const arr=i.dataset.l==='g'?st.gOff:st.tOff,v=i.dataset.v;const k=arr.indexOf(v);if(i.checked&&k>=0)arr.splice(k,1);if(!i.checked&&k<0)arr.push(v);compute()});
+  $(id).addEventListener('input',e=>{const i=e.target;if(i.dataset.c!=null){st.colors[i.dataset.c]=i.value;draw()}});
+  $(id).addEventListener('click',e=>{const b=e.target.closest('button[data-d]');if(!b)return;const arr=b.dataset.l==='g'?st.gOrder:st.tOrder,i=+b.dataset.i,j=i+ +b.dataset.d;
+    if(j<0||j>=arr.length)return;[arr[i],arr[j]]=[arr[j],arr[i]];A.groups=st.gOrder;A.targets=st.tOrder;renderLists();compute()})}
+$('ref').addEventListener('change',e=>{st.ref=e.target.value;renderLists();compute()});
+$('ctrl').addEventListener('change',e=>{st.ctrl=e.target.value;compute()});
+const AN_SEGS=['mode','panel','err','stats','undet','scale','shared'];
+segs(AN_SEGS,id=>{if(id==='undet')analyze();else compute()});
+for(const id of ['minWells','minReps','minCt','maxSd'])$(id).addEventListener('change',e=>{const v=+e.target.value;if(isFinite(v)&&v>=0){st[id]=v;analyze()}});
+const setFont=v=>{st.font=Math.min(28,Math.max(8,Math.round(+v)||13));$('fs').value=st.font;save();draw()};
+$('fs').addEventListener('change',e=>setFont(e.target.value));$('fsDn').addEventListener('click',()=>setFont(st.font-1));$('fsUp').addEventListener('click',()=>setFont(st.font+1));
+function syncAll(){syncSegs(AN_SEGS);$('fs').value=st.font;$('minWells').value=st.minWells;$('minReps').value=st.minReps;$('minCt').value=st.minCt;$('maxSd').value=st.maxSd}
+
+/* ---------------- text ---------------- */
+function formula(){
+  const r=esc(st.ref),c=esc(st.ctrl);
+  $('formula').innerHTML=(st.mode==='dct'
+   ?`<b>ΔCt = Ct<sub>well</sub> − mean Ct<sub>${r}</sub></b> (same biorep); <b>2<sup>−ΔCt</sup></b> per well, averaged over the technical wells to give each biorep, then the bioreps averaged for the bar. ${r} comes out close to 1.`
+   :`<b>ΔΔCt = (Ct<sub>well</sub> − mean Ct<sub>${r}</sub>) − mean ΔCt of ${c}</b> for that target; <b>2<sup>−ΔΔCt</sup></b> per well, averaged over the technical wells, then over bioreps. ${c} comes out close to 1.`)+
+   ` Means are arithmetic. ${st.stats==='none'?'':`Tests: Welch two-sided t-test on the biorep ΔCt values (Ct<sub>target</sub> − Ct<sub>${r}</sub>), Holm-adjusted within each target${st.mode==='ddct'?'; identical for ΔCt and ΔΔCt because the calibrator is a constant':''}.`}`;
+}
+const fmt=v=>v==null?'n.d.':(v!==0&&(Math.abs(v)>=1e4||Math.abs(v)<.001))?v.toExponential(2):Math.abs(v)>=100?v.toFixed(1):v.toPrecision(3);
+const fmtp=p=>p==null?'':p<1e-4?p.toExponential(1):p.toPrecision(2);
+
+/* ---------------- drawing ---------------- */
+function niceStep(span,n){const raw=span/n,p=10**Math.floor(Math.log10(raw)),m=raw/p;return(m<=1?1:m<=2?2:m<=2.5?2.5:m<=5?5:10)*p}
+function axisFor(vals,key){
+  const log=st.scale==='log',ov=(st.axes[key]||{})[st.scale]||{};let lo,hi;
+  if(log){lo=Math.floor(Math.log10(Math.min(...vals,1)));hi=Math.ceil(Math.log10(Math.max(...vals,1)*1.5));if(hi===lo)hi++}
+  else{lo=0;const mx=Math.max(...vals)*1.12,s=niceStep(mx,5);hi=Math.ceil(mx/s)*s}
+  const auto={lo,hi};
+  if(ov.min!==''&&ov.min!=null&&isFinite(ov.min)&&(!log||ov.min>0))lo=log?Math.log10(ov.min):+ov.min;
+  if(ov.max!==''&&ov.max!=null&&isFinite(ov.max)&&(!log||ov.max>0))hi=log?Math.log10(ov.max):+ov.max;
+  if(!(hi>lo)){lo=auto.lo;hi=auto.hi}
+  const ticks=[];if(log){for(let k=Math.ceil(lo-1e-9);k<=Math.floor(hi+1e-9);k++)ticks.push(k)}
+  else{const s=niceStep(hi-lo,5);for(let v=Math.ceil(lo/s)*s;v<=hi+1e-9;v+=s)ticks.push(+v.toPrecision(10))}
+  return{lo,hi,ticks,auto}}
+const tickLab=(k,log,f)=>log?(k===0?'1':`10<tspan dy="${-f*.45}" font-size="${Math.round(f*.75)}">${k}</tspan>`):esc(+k.toPrecision(4));
+const panels=()=>st.panel==='group'?A.groups.filter(g=>!st.gOff.includes(g)):A.targets.filter(t=>!st.tOff.includes(t));
+const items=p=>st.panel==='group'?R.filter(r=>r.g===p):R.filter(r=>r.t===p);
+const errOf=r=>st.err==='sem'?r.sem:st.err==='sd'?r.sd:null;
+const starOf=r=>{if(st.stats!=='ctrl'||r.g===st.ctrl)return null;const s=STATS.find(x=>x.t===r.t&&x.a===r.g&&x.b===st.ctrl);return s&&s.ok?star(s.padj):null};
+let sized=false;const s=$('s');
+function draw(){
+  if(!A||$('pgAn').hidden)return;const W=s.clientWidth;if(!W)return;
+  const ink=getComputedStyle(document.body).color,mute=getComputedStyle($('formula')).color,f=+st.font;
+  const P=panels(),narrow=W<640,cols=narrow?1:Math.min(P.length,W<1000?3:4)||1,rows=Math.ceil(P.length/cols)||1;
+  if(!sized){$('fig').style.height=(rows*(narrow?300:400))+'px';sized=true}
+  const H=$('fig').clientHeight,ph=H/rows,pw=W/cols;
+  const allV=R.flatMap(r=>r.reps.map(x=>x.v).concat(r.mean,r.mean!=null&&errOf(r)!=null?r.mean+errOf(r):null)).filter(v=>v!=null&&v>0);
+  const yl=st.mode==='dct'?`Relative expression (2^−ΔCt, to ${st.ref})`:`Relative expression (2^−ΔΔCt; ${st.ctrl} = 1)`;
+  $('ylab').textContent=narrow?'Y: '+yl:'';
+  if(!allV.length||!P.length){s.innerHTML=`<text x="${W/2}" y="60" text-anchor="middle" fill="${mute}" font-size="${f+2}">Nothing to plot yet: tick a group and a target that amplified.</text>`;return}
+  const log=st.scale==='log';
+  const xl=st.panel==='group'?r=>r.t:r=>r.g,italX=st.panel==='group';
+  const maxLab=Math.max(...R.map(r=>xl(r).length),3);
+  const L=(narrow?36:52)+f*2.2,Rm=10,T=f*2+22,B=Math.min(f*.62*maxLab,ph*.35)+f+12;
+  let o='';const autos={};
+  P.forEach((p,pi)=>{
+    const rs=items(p);
+    const pv=rs.flatMap(r=>r.reps.map(x=>x.v).concat(r.mean,r.mean!=null&&errOf(r)!=null?r.mean+errOf(r):null)).filter(v=>v!=null&&v>0);
+    const Ax=axisFor(st.shared==='1'||!pv.length?allV:pv,p);autos[p]=Ax.auto;const{lo,hi,ticks}=Ax;
+    const ox=(pi%cols)*pw,oy=Math.floor(pi/cols)*ph,x0=ox+L,x1=ox+pw-Rm,yT=oy+T,yB=oy+ph-B;
+    const Y=v=>log?yB-(Math.log10(v)-lo)/(hi-lo)*(yB-yT):yB-(v-lo)/(hi-lo)*(yB-yT);
+    const one=Math.min(Math.max(0,lo),hi),base=log?Y(10**one):Y(one);
+    const n=rs.length,bw=(x1-x0)/Math.max(n,1);
+    o+=`<clipPath id="cp${pi}"><rect x="${x0}" y="${yT-f*1.6}" width="${x1-x0}" height="${yB-yT+f*1.6}"/></clipPath>`;
+    o+=`<text x="${(x0+x1)/2}" y="${oy+f+8}" text-anchor="middle" font-weight="bold" font-size="${f+2}" fill="${ink}"${st.panel==='target'?' font-style="italic"':''}>${esc(p)}</text>`;
+    for(const k of ticks){const y=Y(log?10**k:k);o+=`<line x1="${x0-5}" x2="${x0}" y1="${y}" y2="${y}" stroke="${ink}"/><text x="${x0-8}" y="${y+f*.35}" text-anchor="end" font-size="${f}" fill="${ink}">${tickLab(k,log,f)}</text>`}
+    if(log&&lo<0&&hi>0)o+=`<line x1="${x0}" x2="${x1}" y1="${base}" y2="${base}" stroke="${ink}" stroke-dasharray="4 3" stroke-width=".8"/>`;
+    o+=`<g clip-path="url(#cp${pi})">`;
+    rs.forEach((r,i)=>{const cx=x0+bw*(i+.5),w=Math.min(bw*.62,60),col=st.colors[r.g]||'#999';
+      if(r.mean==null)return;
+      const y=Math.max(Math.min(Y(r.mean),yB+2),yT-f*1.6),top=Math.min(y,base),h=Math.max(Math.abs(y-base),1);
+      o+=`<rect x="${cx-w/2}" y="${top}" width="${w}" height="${h}" fill="${col}" stroke="${ink}" stroke-width="1"><title>${esc(r.g)} ${esc(r.t)}: ${esc(fmt(r.mean))}</title></rect>`;
+      const e=errOf(r);if(e!=null&&e>0){const yu=Y(r.mean+e),dn=r.mean-e,yd=log?(dn>0?Y(dn):null):Y(Math.max(dn,lo)),cw=Math.min(w*.3,8);
+        o+=`<line x1="${cx}" x2="${cx}" y1="${yu}" y2="${yd??y}" stroke="${ink}" stroke-width="1"/><line x1="${cx-cw}" x2="${cx+cw}" y1="${yu}" y2="${yu}" stroke="${ink}" stroke-width="1"/>`;
+        if(yd!=null)o+=`<line x1="${cx-cw}" x2="${cx+cw}" y1="${yd}" y2="${yd}" stroke="${ink}" stroke-width="1"/>`}
+      const pts=r.reps.filter(x=>x.v!=null);pts.forEach((pnt,j)=>{const dx=(j-(pts.length-1)/2)*Math.min(11,w/(pts.length+1));
+        o+=`<circle cx="${cx+dx}" cy="${Y(pnt.v)}" r="${Math.max(3.2,f*.32)}" fill="#fff" stroke="#000" stroke-width="1.1"><title>${esc(r.g)} biorep ${esc(pnt.rep)}: ${esc(fmt(pnt.v))}</title></circle>`});
+      const sg=starOf(r);if(sg){const tops=[r.mean+(e||0),...pts.map(x=>x.v)].filter(v=>v>0),yt=Math.max(Y(Math.max(...tops)),yT-f*1.2)-6;
+        o+=`<text x="${cx}" y="${yt}" text-anchor="middle" font-size="${sg==='ns'?f-1:f+2}" font-weight="${sg==='ns'?'normal':'bold'}" fill="${ink}">${sg}</text>`}});
+    o+='</g>';
+    rs.forEach((r,i)=>{const cx=x0+bw*(i+.5);
+      if(r.mean==null)o+=`<text transform="translate(${cx+f*.35},${yB-6}) rotate(-90)" font-size="${f-1}" fill="${ink}">${r.n?`n.d. (${r.n} rep${r.n>1?'s':''})`:'n.d.'}</text>`;
+      o+=`<text transform="translate(${cx},${yB+f+2}) rotate(-40)" text-anchor="end"${italX?' font-style="italic"':''} font-size="${f}" fill="${ink}">${esc(xl(r))}</text>`});
+    o+=`<line x1="${x0}" x2="${x0}" y1="${yT-6}" y2="${yB}" stroke="${ink}" stroke-width="1.3"/><line x1="${x0}" x2="${x1}" y1="${yB}" y2="${yB}" stroke="${ink}" stroke-width="1.3"/>`;
+    if(!narrow&&pi%cols===0)o+=`<text transform="translate(${ox+f+2},${(yT+yB)/2}) rotate(-90)" text-anchor="middle" font-weight="bold" font-size="${f}" fill="${ink}">${esc(yl)}</text>`});
+  s.setAttribute('viewBox',`0 0 ${W} ${H}`);s.innerHTML=o;
+  for(const p of P){const a=autos[p];if(!a)continue;const lg=st.scale==='log',mi=$('axmin_'+P.indexOf(p)),ma=$('axmax_'+P.indexOf(p));
+    if(mi)mi.placeholder='auto '+fmt(lg?10**a.lo:a.lo);if(ma)ma.placeholder='auto '+fmt(lg?10**a.hi:a.hi)}
+}
+new ResizeObserver(()=>draw()).observe($('fig'));
+function axisRows(){const P=panels();
+  $('axes').innerHTML=P.map((p,i)=>{const ov=(st.axes[p]||{})[st.scale]||{};return`<div class="axrow"><b${st.panel==='target'?' style="font-style:italic"':''}>${esc(p)}</b><label>min <input type="number" step="any" id="axmin_${i}" data-p="${esc(p)}" data-k="min" value="${esc(ov.min??'')}"></label><label>max <input type="number" step="any" id="axmax_${i}" data-p="${esc(p)}" data-k="max" value="${esc(ov.max??'')}"></label></div>`}).join('')+
+   (P.length?`<button class="btn" id="axReset">Reset axes to auto</button>`:'')}
+$('axes').addEventListener('change',e=>{const i=e.target;if(i.dataset.p==null)return;const p=i.dataset.p;st.axes[p]=st.axes[p]||{};st.axes[p][st.scale]=st.axes[p][st.scale]||{};
+  st.axes[p][st.scale][i.dataset.k]=i.value===''?'':+i.value;save();draw()});
+$('axes').addEventListener('click',e=>{if(e.target.id==='axReset'){st.axes={};axisRows();save();draw()}});
+
+/* ---------------- tables ---------------- */
+function table(){
+  const reps=A.reps,lab=st.err==='sd'?'SD':'SEM';
+  $('tab').innerHTML=`<thead><tr><th class="l">Group</th><th class="l">Target</th>${reps.map(r=>`<th>Biorep ${esc(r)}</th>`).join('')}<th>Mean</th><th>${lab}</th><th>n</th></tr></thead><tbody>`+
+   R.map(r=>`<tr><td class="l">${esc(r.g)}</td><td class="l t">${esc(r.t)}</td>${reps.map(rep=>{const p=r.reps.find(x=>x.rep===rep);return`<td>${p?esc(fmt(p.v)):''}</td>`}).join('')}<td><b>${esc(fmt(r.mean))}</b></td><td>${esc((st.err==='sd'?r.sd:r.sem)==null?'':fmt(st.err==='sd'?r.sd:r.sem))}</td><td>${r.n}${r.nAll>r.n?' of '+r.nAll:''}</td></tr>`).join('')+'</tbody>';
+  const nd=Object.values(A.T).filter(t=>t.mean==null&&!st.tOff.includes(t.t)&&!st.gOff.includes(t.g));
+  const spread=Object.values(A.T).filter(t=>t.sd!=null&&t.sd>st.maxSd&&!st.tOff.includes(t.t)&&!st.gOff.includes(t.g));
+  $('qc').innerHTML=spread.length?`<b>Technical replicates that disagree</b> (Ct SD above ${st.maxSd}): ${spread.map(t=>`${esc(t.g)} r${esc(t.r)} <i>${esc(t.t)}</i> (SD ${t.sd.toFixed(2)}; Ct ${t.w.map(c=>c.toFixed(2)).join(', ')})`).join('; ')}. Check these wells; omit an outlier on page 1 if it is a pipetting error.`:'';
+  $('excl').textContent=(A.filled?`${A.filled} Undetermined wells counted as Ct 40. `:'')+(nd.length?`Tubes with fewer than ${st.minWells} usable wells (n.d.): ${nd.map(t=>`${t.g} r${t.r} ${t.t}`).join('; ')}. `:'')+(A.dropped.length?`Wells dropped for Ct below ${st.minCt}: ${A.dropped.join('; ')}.`:'');
+}
+function statTable(){
+  if(st.stats==='none'||!STATS.length){$('stab').innerHTML='';$('snote').textContent=st.stats==='none'?'Statistics are off.':'No comparisons: each group needs at least 2 bioreps with a ΔCt.';return}
+  $('stab').innerHTML=`<thead><tr><th class="l">Target</th><th class="l">Group</th><th class="l">vs</th><th>n</th><th>ΔCt difference</th><th>Fold (2<sup>−diff</sup>)</th><th>t</th><th>df</th><th>p</th><th>p (Holm)</th><th class="l">Sig.</th></tr></thead><tbody>`+
+   STATS.map(x=>`<tr><td class="l t">${esc(x.t)}</td><td class="l">${esc(x.a)}</td><td class="l">${esc(x.b)}</td><td>${x.na} vs ${x.nb}</td>${x.ok?`<td>${x.diff.toFixed(2)}</td><td>${esc(fmt(2**-x.diff))}</td><td>${x.tv.toFixed(2)}</td><td>${x.df.toFixed(1)}</td><td>${fmtp(x.p)}</td><td><b>${fmtp(x.padj)}</b></td><td class="l"><b>${star(x.padj)}</b></td>`:`<td colspan="7" class="l note">not tested (needs 2+ bioreps per group and some spread)</td>`}</tr>`).join('')+'</tbody>';
+  $('snote').textContent='ΔCt difference = mean ΔCt of the group minus mean ΔCt of the comparison group (negative = more transcript). Tests use ΔCt because it is the log-scale measurement; with 2 to 3 bioreps per group the tests have little power, so a non-significant result does not mean no difference.';
+}
+
+/* ---------------- copy ---------------- */
+function copy(txt,ok,el){el=el||$('msg');navigator.clipboard.writeText(txt).then(()=>el.textContent=ok,()=>el.textContent='Copy was blocked by the browser.')}
+const tsv=t=>[...t.rows].map(r=>[...r.cells].map(c=>c.textContent).join('\t')).join('\n');
+$('cpTab').addEventListener('click',()=>copy(tsv($('tab')),'Values copied. Paste into Excel or Prism.'));
+$('cpStat').addEventListener('click',()=>copy(tsv($('stab')),'Statistics copied.'));
+$('cpSvg').addEventListener('click',()=>{const c=s.cloneNode(true);c.setAttribute('xmlns','http://www.w3.org/2000/svg');c.setAttribute('font-family','Arial, Helvetica, sans-serif');
+  c.setAttribute('style','font-family:Arial, Helvetica, sans-serif');c.setAttribute('width',s.clientWidth);c.setAttribute('height',s.clientHeight);copy(c.outerHTML,'Figure copied as SVG. Paste into Illustrator, Inkscape or a .svg file.')});
+$('fitSz').addEventListener('click',()=>{$('fig').style.width='';sized=false;draw()});
+
+/* ---------------- start ---------------- */
+syncSegs(['plate','colorBy','nbDir']);syncAll();
+if(st.file){D={wells:st.file.wells,plate:st.file.plate,hasPos:st.file.hasPos}}
+showTab(st.tab||'setup');
+}
+</script>
+</body>
+</html>
